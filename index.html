@@ -13,13 +13,13 @@
   Tokens live in memory only (no localStorage, no cookies). See README.md for which Supabase Auth
   endpoints are verified and which are not.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-4j17X4dVcPcbQ7UqBFXaeOTenjLrQghO3w+HxRv1j1E='; style-src 'sha256-x/oyfxJ+2lkGhmXxaEDxf7PPNlPB45vIjUojzu8+QKs='; connect-src https://znmpucfeifpscunuatkl.supabase.co; img-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-J+j2HOxS9ltSKsMWFV+V+oAqXdV6r1fPk317J+eae1U='; style-src 'sha256-/25xIG8aNWaPGwKrC8wmoNHjTsZXbtHJ28PhN2y5zGI='; connect-src https://znmpucfeifpscunuatkl.supabase.co; img-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="brain-supabase-url" content="https://znmpucfeifpscunuatkl.supabase.co">
 <meta name="brain-publishable-key" content="sb_publishable_kKiwnmTmgK5uMRNzuBSMKg_AqEwzhIp">
 <title>brain authorization</title>
 <style>
 :root { --bg: #fafafa; --fg: #1b1b1b; --muted: #5f5f5f; --line: #d9d9d9; --accent: #1f5fbf; --danger: #a32020; --panel: #ffffff; }
-@media (prefers-color-scheme: dark) { :root { --bg: #151515; --fg: #ececec; --muted: #a8a8a8; --line: #3a3a3a; --accent: #7fb0ff; --danger: #ff8a8a; --panel: #1f1f1f; } }
+@media (prefers-color-scheme: dark) { :root { --bg: #151515; --fg: #ececec; --muted: #a8a8a8; --line: #3a3a3a; --accent: #7fb0ff; --button-text: #101c30; --danger: #ff8a8a; --panel: #1f1f1f; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
 main { max-width: 28rem; margin: 3rem auto; padding: 0 16px; }
@@ -28,7 +28,9 @@ h1 { font-size: 1.3rem; margin: 0 0 1rem; }
 label { display: block; margin: .6rem 0 .2rem; color: var(--muted); font-size: .9rem; }
 input { width: 100%; padding: .55rem; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 button { font: inherit; padding: .55rem 1rem; margin-top: 1rem; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); cursor: pointer; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--button-text, #fff); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+#permissions { white-space: pre-line; }
 button:disabled { opacity: .5; cursor: default; }
 dl { margin: 0; }
 dt { color: var(--muted); font-size: .85rem; margin-top: .6rem; }
@@ -52,12 +54,15 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <button class="primary" type="submit">Sign in</button>
   </form>
 
-  <section id="consent" class="panel" hidden>
+  <button id="retry" type="button" hidden>Retry loading request</button>
+  <section id="consent" class="panel" hidden aria-labelledby="review">
+    <h2 id="review" tabindex="-1">Review app permissions</h2>
     <dl>
       <dt>App</dt><dd id="client-name"></dd>
       <dt>Client id</dt><dd id="client-id"></dd>
       <dt>Returns to</dt><dd id="redirect"></dd>
-      <dt>Access requested</dt><dd id="scopes"></dd>
+      <dt>Brain permissions at sign-in</dt><dd id="permissions"></dd>
+      <dt>OAuth scopes requested</dt><dd id="scopes"></dd>
       <dt>Signed in as</dt><dd id="user"></dd>
     </dl>
     <div class="row">
@@ -136,7 +141,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     try {
       session = await api('/token?grant_type=password', { method: 'POST', body: { email: $('email').value.trim(), password: $('password').value } });
       $('password').value = '';
-      await loadDetails();
+      await showRequest();
     } catch (err) {
       session = null;
       say(`Sign-in failed: ${err.message}`, true);
@@ -144,6 +149,19 @@ dd { margin: 0; overflow-wrap: anywhere; }
       busy($('signin'), false);
     }
   });
+
+  async function showRequest() {
+    only(null);
+    $('retry').hidden = true;
+    try {
+      await loadDetails();
+    } catch (err) {
+      say(`Could not load the request: ${err.message}. If it expired, reconnect from the app.`, true);
+      $('retry').hidden = false;
+      $('retry').focus();
+    }
+  }
+  $('retry').addEventListener('click', showRequest);
 
   // 2. What is being authorized
   async function loadDetails() {
@@ -160,12 +178,28 @@ dd { margin: 0; overflow-wrap: anywhere; }
     const scopes = String(details.scope || details.scopes || '').split(/[\s,]+/).filter(Boolean);
     $('scopes').textContent = scopes.length ? scopes.join(', ') : '(none listed)';
     $('user').textContent = (details.user && details.user.email) || jwtClaims(session.access_token).email || '';
+    const pins = jwtClaims(session.access_token).brain_permissions;
+    const id = c.client_id || c.id;
+    const grants = pins && Object.hasOwn(pins, id) ? pins[id] : null;
+    const labels = {
+      read: 'Read and search synced memory and review pending changes.',
+      capture: 'Save notes and propose changes.',
+      approve: 'Approve changes to your memory for the next sync.',
+    };
+    const known = Array.isArray(grants) && grants.length > 0 && grants.every((key) => Object.hasOwn(labels, key));
+    $('permissions').textContent = known
+      ? ['read', 'capture', 'approve'].filter((key) => grants.includes(key)).map((key) => labels[key]).join('\n')
+      : 'Brain permissions unavailable. Check the app registration and reconnect.';
+    $('approve').disabled = !known;
     only('consent');
-    say('Check the app and the address it returns to, then approve or deny.');
+    say(known ? 'Check the app, permissions and return address.' : 'Unable to verify Brain permissions. You can deny this request.', !known);
+    $('review').focus();
   }
 
   // 3. Approve or deny
   async function decide(action) {
+    const disabled = $('approve').disabled;
+    if (action === 'approve' && disabled) return;
     busy($('consent'), true);
     say(action === 'approve' ? 'Approving…' : 'Denying…');
     try {
@@ -175,6 +209,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
       await finish(url, details && details.redirect_uri);
     } catch (err) {
       busy($('consent'), false);
+      $('approve').disabled = disabled;
       say(`Failed: ${err.message}`, true);
     }
   }
